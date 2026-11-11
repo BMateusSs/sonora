@@ -1,0 +1,35 @@
+{
+  "name": "sonora-charts",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "lastfm:inspect": "tsx src/scripts/inspect-lastfm.ts",
+    "lastfm:import-sample": "tsx src/scripts/import-lastfm-sample.ts",
+    "lastfm:backfill": "tsx src/scripts/backfill-lastfm.ts",
+    "chart:create-initial": "tsx src/scripts/create-initial-chart.ts",
+    "images:refresh": "tsx src/scripts/refresh-chart-images.ts",
+    "images:refresh-all": "tsx src/scripts/refresh-chart-images.ts --all"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.44.5",
+    "next": "^15.5.3",
+    "pg": "^8.16.3",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.6",
+    "@types/pg": "^8.15.5",
+    "@types/react": "^19.1.13",
+    "@types/react-dom": "^19.1.9",
+    "drizzle-kit": "^0.31.4",
+    "dotenv": "^16.6.1",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2"
+  }
+}

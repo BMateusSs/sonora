@@ -1,0 +1,1 @@
+ALTER TYPE "public"."image_provider" ADD VALUE 'spotify' BEFORE 'user_upload';
