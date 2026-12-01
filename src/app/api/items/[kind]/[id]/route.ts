@@ -2,11 +2,14 @@ import { NextResponse } from "next/server";
 import type { ChartKind } from "@/domain/charts/types";
 import {
   findProfileId,
+  clearAlbumDebutWeek,
   deleteCatalogItemFromArtist,
   getCatalogItem,
+  getAlbumDebutWeek,
   getItemYearEndHistory,
   getChartLimits,
   getRelatedCatalogItems,
+  saveAlbumDebutWeek,
   saveCatalogItemImage,
 } from "@/infrastructure/database/catalog";
 
@@ -33,10 +36,11 @@ export async function GET(
   const profileId = await findProfileId(username);
   if (profileId === null) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
 
-  const [item, chartLimits, yearEndHistory] = await Promise.all([
+  const [item, chartLimits, yearEndHistory, albumDebutWeek] = await Promise.all([
     getCatalogItem(profileId, kind, id),
-    getChartLimits(profileId),
+    getChartLimits(profileId, kind),
     getItemYearEndHistory(profileId, kind, id),
+    kind === "album" ? getAlbumDebutWeek(profileId, id) : Promise.resolve(null),
   ]);
   if (!item) return NextResponse.json({ error: "Item não encontrado." }, { status: 404 });
 
@@ -50,7 +54,7 @@ export async function GET(
       ? { [relatedKind === "track" ? "tracks" : "albums"]: await getRelatedCatalogItems(profileId, kind, id, relatedKind) }
       : {};
 
-  return NextResponse.json({ item, related, ...chartLimits, yearEndHistory }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ item, related, ...chartLimits, yearEndHistory, albumDebutWeek }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(
@@ -99,6 +103,33 @@ export async function PATCH(
       return NextResponse.json({ error: "Corpo da requisição inválido." }, { status: 400 });
     }
     throw cause;
+  }
+  if (typeof payload !== "object" || payload === null) {
+    return NextResponse.json({ error: "Corpo da requisição inválido." }, { status: 400 });
+  }
+  if ("albumDebutWeek" in payload) {
+    if (kind !== "album") {
+      return NextResponse.json({ error: "A estreia manual só pode ser definida para álbuns." }, { status: 400 });
+    }
+    const weekNumber = payload.albumDebutWeek;
+    if (weekNumber !== null && (typeof weekNumber !== "number" || !Number.isSafeInteger(weekNumber) || weekNumber < 1)) {
+      return NextResponse.json({ error: "Informe uma semana válida para a estreia." }, { status: 400 });
+    }
+
+    const username = process.env.SONORA_LASTFM_USERNAME;
+    if (!username) return NextResponse.json({ error: "Perfil Last.fm não configurado." }, { status: 500 });
+    const profileId = await findProfileId(username);
+    if (profileId === null) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
+
+    if (weekNumber === null) {
+      const cleared = await clearAlbumDebutWeek(profileId, itemId);
+      if (!cleared) return NextResponse.json({ error: "Álbum não encontrado." }, { status: 404 });
+      return NextResponse.json({ albumDebutWeek: null });
+    }
+
+    const saved = await saveAlbumDebutWeek(profileId, itemId, weekNumber);
+    if (!saved) return NextResponse.json({ error: "A semana selecionada não é uma aparição válida deste álbum." }, { status: 400 });
+    return NextResponse.json({ albumDebutWeek: weekNumber });
   }
   if (typeof payload !== "object" || payload === null || !("imageUrl" in payload)
     || typeof payload.imageUrl !== "string" || payload.imageUrl.length > 2048) {

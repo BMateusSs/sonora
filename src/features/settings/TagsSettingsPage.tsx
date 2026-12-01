@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { ChartKind } from "@/domain/charts/types";
 import { formatNumber } from "@/features/catalog/format";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 type SettingsMode = "merge" | "rename";
 
@@ -24,8 +25,8 @@ const kinds: Array<{ value: ChartKind; label: string }> = [
   { value: "track", label: "Músicas" },
 ];
 
-export default function TagsSettingsPage({ initialTheme = "light" }: { initialTheme?: "light" | "dark" }) {
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+export default function TagsSettingsPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [kind, setKind] = useState<ChartKind>("artist");
   const [mode, setMode] = useState<SettingsMode>("merge");
   const [query, setQuery] = useState("");
@@ -53,13 +54,13 @@ export default function TagsSettingsPage({ initialTheme = "light" }: { initialTh
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
   }, []);
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;
@@ -205,10 +206,10 @@ export default function TagsSettingsPage({ initialTheme = "light" }: { initialTh
           <a className="settings-sidebar-link active" href="/settings/tags" aria-current="page">
             <span aria-hidden="true">✦</span> Tags e merges
           </a>
+          <a className="settings-sidebar-link" href="/settings/charts"><span aria-hidden="true">⚙</span> Configurações</a>
           <span className="settings-sidebar-link disabled" aria-disabled="true"><span aria-hidden="true">♧</span> Feats</span>
           <span className="settings-sidebar-link disabled" aria-disabled="true"><span aria-hidden="true">◉</span> Vínculos de álbuns</span>
           <span className="settings-sidebar-link disabled" aria-disabled="true"><span aria-hidden="true">⇧</span> Importação</span>
-          <span className="settings-sidebar-link disabled" aria-disabled="true"><span aria-hidden="true">⚙</span> Configurações</span>
         </aside>
 
         <section className="settings-main">

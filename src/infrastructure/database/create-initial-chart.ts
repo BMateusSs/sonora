@@ -1,12 +1,10 @@
-import { count, eq, and, sql } from "drizzle-orm";
+import { asc, count, eq, and, sql } from "drizzle-orm";
 import type { ChartKind } from "@/domain/charts/types";
+import { DEFAULT_CHART_RULES, type ChartPositionLimits, type RankingTieBreaker } from "@/domain/charts/settings";
 import { database } from "./client";
 import { chartEdition, chartEntry, chartPeriod, chartSet, lastfmProfile, scrobble } from "./schema";
 
 const CHART_NAME = "Sonora";
-const TIMEZONE = "America/Sao_Paulo";
-const FRIDAY = 5; // JavaScript/PostgreSQL convention: Sunday = 0.
-const MAX_POSITIONS = 50;
 
 export interface InitialChartSummary {
   created: boolean;
@@ -16,7 +14,7 @@ export interface InitialChartSummary {
   newWeeks: number;
 }
 
-type ChartTransaction = Parameters<Parameters<typeof database.transaction>[0]>[0];
+export type ChartTransaction = Parameters<Parameters<typeof database.transaction>[0]>[0];
 
 /** Creates weekly snapshots from the first scrobble through the latest complete week. */
 export async function createInitialChart(username: string): Promise<InitialChartSummary> {
@@ -30,7 +28,12 @@ export async function createInitialChart(username: string): Promise<InitialChart
     await transaction.execute(sql`SELECT id FROM lastfm_profile WHERE id = ${profile.id} FOR UPDATE`);
 
     const [existingChartSet] = await transaction
-      .select({ id: chartSet.id, firstPeriodStart: chartSet.firstPeriodStart })
+      .select({
+        id: chartSet.id,
+        firstPeriodStart: chartSet.firstPeriodStart,
+        positionLimits: chartSet.positionLimits,
+        rankingTieBreaker: chartSet.rankingTieBreaker,
+      })
       .from(chartSet)
       .where(and(eq(chartSet.profileId, profile.id), eq(chartSet.name, CHART_NAME)));
 
@@ -45,7 +48,16 @@ export async function createInitialChart(username: string): Promise<InitialChart
       const previousWeekNumber = latestPeriod?.weekNumber ?? 0;
       await createPeriods(transaction, existingChartSet.id);
       await createEditions(transaction, existingChartSet.id);
-      await createEntries(transaction, existingChartSet.id, profile.id, MAX_POSITIONS, previousWeekNumber);
+      await createEntries(
+        transaction,
+        existingChartSet.id,
+        profile.id,
+        existingChartSet.positionLimits,
+        previousWeekNumber,
+        undefined,
+        undefined,
+        existingChartSet.rankingTieBreaker,
+      );
 
       const [weeks] = await transaction
         .select({ value: count() })
@@ -69,9 +81,9 @@ export async function createInitialChart(username: string): Promise<InitialChart
     const [firstWeek] = await transaction
       .select({
         start: sql<Date | string | null>`(
-          date_trunc('day', min(${scrobble.playedAt}) AT TIME ZONE ${TIMEZONE})
-          - ((extract(dow from min(${scrobble.playedAt}) AT TIME ZONE ${TIMEZONE})::int - ${FRIDAY} + 7) % 7) * interval '1 day'
-        ) AT TIME ZONE ${TIMEZONE}`,
+          date_trunc('day', min(${scrobble.playedAt}) AT TIME ZONE ${DEFAULT_CHART_RULES.timezone})
+          - ((extract(dow from min(${scrobble.playedAt}) AT TIME ZONE ${DEFAULT_CHART_RULES.timezone})::int - ${DEFAULT_CHART_RULES.weekStartsOn} + 7) % 7) * interval '1 day'
+        ) AT TIME ZONE ${DEFAULT_CHART_RULES.timezone}`,
       })
       .from(scrobble)
       .where(and(eq(scrobble.profileId, profile.id), sql`${scrobble.removedAt} IS NULL`));
@@ -85,16 +97,26 @@ export async function createInitialChart(username: string): Promise<InitialChart
       .values({
         profileId: profile.id,
         name: CHART_NAME,
-        timezone: TIMEZONE,
-        weekStartsOn: FRIDAY,
+        timezone: DEFAULT_CHART_RULES.timezone,
+        weekStartsOn: DEFAULT_CHART_RULES.weekStartsOn,
         firstPeriodStart,
-        maxPositions: MAX_POSITIONS,
+        maxPositions: Math.max(...Object.values(DEFAULT_CHART_RULES.positionLimits)),
+        positionLimits: DEFAULT_CHART_RULES.positionLimits,
       })
       .returning({ id: chartSet.id });
 
     await createPeriods(transaction, createdChartSet.id);
     await createEditions(transaction, createdChartSet.id);
-    await createEntries(transaction, createdChartSet.id, profile.id, MAX_POSITIONS);
+    await createEntries(
+      transaction,
+      createdChartSet.id,
+      profile.id,
+      DEFAULT_CHART_RULES.positionLimits,
+      0,
+      undefined,
+      undefined,
+      DEFAULT_CHART_RULES.rankingTieBreaker,
+    );
 
     const [weeks] = await transaction
       .select({ value: count() })
@@ -181,15 +203,17 @@ async function createEntries(
   transaction: ChartTransaction,
   chartSetId: number,
   profileId: number,
-  maxPositions: number,
+  positionLimits: ChartPositionLimits,
   afterWeekNumber = 0,
   selectedWeekNumbers?: number[],
   kinds: ChartKind[] = ["artist", "album", "track"],
+  rankingTieBreaker: RankingTieBreaker = DEFAULT_CHART_RULES.rankingTieBreaker,
 ) {
   const periodFilter = selectedWeekNumbers
     ? sql`AND week_number IN (${sql.join(selectedWeekNumbers.map((weekNumber) => sql`${weekNumber}`), sql`, `)})`
     : sql`AND week_number > ${afterWeekNumber}`;
   const kindFilter = sql.join(kinds.map((kind) => sql`${kind}::chart_kind`), sql`, `);
+  const lastPlayOrder = rankingTieBreaker === "newest-scrobble" ? sql`last_play DESC` : sql`last_play ASC`;
   await transaction.execute(sql`
     WITH periods AS (
       SELECT id, starts_at, ends_at FROM chart_period
@@ -227,7 +251,7 @@ async function createEntries(
     ), ranked AS (
       SELECT *, row_number() OVER (
         PARTITION BY period_id, kind
-        ORDER BY plays DESC, last_play ASC, item_id ASC
+        ORDER BY plays DESC, ${lastPlayOrder}, item_id ASC
       ) AS position
       FROM item_totals
     )
@@ -239,7 +263,11 @@ async function createEntries(
       ranked.position::integer, ranked.plays, ranked.display_name
     FROM ranked
     JOIN chart_edition AS edition ON edition.period_id = ranked.period_id AND edition.kind = ranked.kind
-    WHERE ranked.position <= ${maxPositions}
+    WHERE ranked.position <= CASE ranked.kind
+        WHEN 'artist'::chart_kind THEN ${positionLimits.artist}
+        WHEN 'album'::chart_kind THEN ${positionLimits.album}
+        ELSE ${positionLimits.track}
+      END
       AND ranked.kind IN (${kindFilter})
   `);
 }
@@ -248,9 +276,10 @@ export async function recalculateChartEntries(
   transaction: ChartTransaction,
   chartSetId: number,
   profileId: number,
-  maxPositions: number,
+  positionLimits: ChartPositionLimits,
   weekNumbers: number[],
   kinds: ChartKind[],
+  rankingTieBreaker: RankingTieBreaker = DEFAULT_CHART_RULES.rankingTieBreaker,
 ): Promise<void> {
   if (weekNumbers.length === 0 || kinds.length === 0) return;
 
@@ -266,7 +295,7 @@ export async function recalculateChartEntries(
       AND edition.kind IN (${kindFilter})
   `);
 
-  await createEntries(transaction, chartSetId, profileId, maxPositions, 0, weekNumbers, kinds);
+  await createEntries(transaction, chartSetId, profileId, positionLimits, 0, weekNumbers, kinds, rankingTieBreaker);
 
   await transaction.execute(sql`
     UPDATE chart_edition AS edition
@@ -277,4 +306,38 @@ export async function recalculateChartEntries(
       AND period.week_number IN (${weekFilter})
       AND edition.kind IN (${kindFilter})
   `);
+}
+
+export async function rebuildChartHistory(
+  transaction: ChartTransaction,
+  chartSetId: number,
+  profileId: number,
+  positionLimits: ChartPositionLimits,
+  rankingTieBreaker: RankingTieBreaker,
+): Promise<number[]> {
+  await transaction.execute(sql`
+    DELETE FROM chart_entry AS entry
+    USING chart_edition AS edition, chart_period AS period
+    WHERE entry.edition_id = edition.id
+      AND edition.period_id = period.id
+      AND period.chart_set_id = ${chartSetId}
+  `);
+  await transaction.execute(sql`
+    DELETE FROM chart_edition
+    WHERE period_id IN (
+      SELECT id FROM chart_period WHERE chart_set_id = ${chartSetId}
+    )
+  `);
+  await transaction.delete(chartPeriod).where(eq(chartPeriod.chartSetId, chartSetId));
+
+  await createPeriods(transaction, chartSetId);
+  await createEditions(transaction, chartSetId);
+  const periods = await transaction.select({ weekNumber: chartPeriod.weekNumber })
+    .from(chartPeriod).where(eq(chartPeriod.chartSetId, chartSetId))
+    .orderBy(asc(chartPeriod.weekNumber));
+  const weekNumbers = periods.map((period) => period.weekNumber);
+  if (weekNumbers.length > 0) {
+    await createEntries(transaction, chartSetId, profileId, positionLimits, 0, weekNumbers, undefined, rankingTieBreaker);
+  }
+  return weekNumbers;
 }

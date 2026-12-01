@@ -1,5 +1,6 @@
 import { and, asc, eq, ilike, inArray, isNull, sql } from "drizzle-orm";
 import type { ChartKind } from "@/domain/charts/types";
+import type { RankingTieBreaker } from "@/domain/charts/settings";
 import { database } from "./client";
 import { recalculateChartEntries } from "./create-initial-chart";
 import {
@@ -146,6 +147,7 @@ export async function mergeCatalogTags(
 
     for (const sourceId of sourceIds) {
       await transferImageData(transaction, kind, sourceId, targetId);
+      if (kind === "album") await transferAlbumDebutOverride(transaction, sourceId, targetId);
     }
 
     if (kind === "artist") {
@@ -179,7 +181,15 @@ export async function mergeCatalogTags(
     const recalculatedKinds: ChartKind[] = kind === "track" ? ["track", "album"] : [kind];
     for (const { chart, affectedWeeks } of chartPlans) {
       if (affectedWeeks.length === 0) continue;
-      await recalculateChartEntries(transaction, chart.id, chart.profileId, chart.maxPositions, affectedWeeks, recalculatedKinds);
+      await recalculateChartEntries(
+        transaction,
+        chart.id,
+        chart.profileId,
+        chart.positionLimits,
+        affectedWeeks,
+        recalculatedKinds,
+        chart.rankingTieBreaker,
+      );
     }
     return preview;
   });
@@ -246,18 +256,27 @@ async function getMergePreview(
 }
 
 async function getChartSet(transaction: TagTransaction, profileId: number) {
-  const rows = await transaction.execute<{ id: number; max_positions: number }>(sql`
-    SELECT id, max_positions FROM chart_set
+  const rows = await transaction.execute<{ id: number; position_limits: Record<ChartKind, number>; ranking_tie_breaker: RankingTieBreaker }>(sql`
+    SELECT id, position_limits, ranking_tie_breaker FROM chart_set
     WHERE profile_id = ${profileId} AND name = ${CHART_NAME}
     LIMIT 1
   `);
   const row = rows.rows[0];
-  return row ? { id: Number(row.id), maxPositions: Number(row.max_positions) } : null;
+  return row ? {
+    id: Number(row.id),
+    positionLimits: row.position_limits,
+    rankingTieBreaker: row.ranking_tie_breaker,
+  } : null;
 }
 
 async function getChartPlans(transaction: TagTransaction, kind: ChartKind, sourceIds: number[]) {
-  const rows = await transaction.execute<{ id: number; profile_id: number; max_positions: number }>(sql`
-    SELECT id, profile_id, max_positions FROM chart_set
+  const rows = await transaction.execute<{
+    id: number;
+    profile_id: number;
+    position_limits: Record<ChartKind, number>;
+    ranking_tie_breaker: RankingTieBreaker;
+  }>(sql`
+    SELECT id, profile_id, position_limits, ranking_tie_breaker FROM chart_set
     WHERE name = ${CHART_NAME}
     ORDER BY id
     FOR UPDATE
@@ -267,7 +286,8 @@ async function getChartPlans(transaction: TagTransaction, kind: ChartKind, sourc
     const chart = {
       id: Number(row.id),
       profileId: Number(row.profile_id),
-      maxPositions: Number(row.max_positions),
+      positionLimits: row.position_limits,
+      rankingTieBreaker: row.ranking_tie_breaker,
     };
     const affectedWeeks = await getAffectedWeeks(transaction, chart.profileId, chart.id, kind, sourceIds);
     plans.push({ chart, affectedWeeks });
@@ -380,6 +400,17 @@ async function transferImageData(
     ON CONFLICT (${field}, provider) WHERE ${field} IS NOT NULL DO NOTHING
   `);
   await transaction.execute(sql`DELETE FROM image_lookup WHERE ${field} = ${sourceId}`);
+}
+
+async function transferAlbumDebutOverride(transaction: TagTransaction, sourceId: number, targetId: number) {
+  await transaction.execute(sql`
+    INSERT INTO album_debut_override (profile_id, album_id, week_number, updated_at)
+    SELECT profile_id, ${targetId}, week_number, updated_at
+    FROM album_debut_override
+    WHERE album_id = ${sourceId}
+    ON CONFLICT (profile_id, album_id) DO NOTHING
+  `);
+  await transaction.execute(sql`DELETE FROM album_debut_override WHERE album_id = ${sourceId}`);
 }
 
 async function updateChartEntryDisplayName(

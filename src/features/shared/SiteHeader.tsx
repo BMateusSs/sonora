@@ -1,5 +1,6 @@
+import type { AppTheme } from "./theme";
+
 type ActiveSection = "home" | "charts" | "library" | "certifications" | "statistics" | "settings";
-type AppTheme = "light" | "dark";
 
 const navigation = [
   { label: "Início", href: "/", section: "home" as const },
@@ -53,6 +54,14 @@ export default function SiteHeader({
             onClick={() => onThemeChange("dark")}
           >
             Escuro
+          </button>
+          <button
+            type="button"
+            className={theme === "blue" ? "selected" : ""}
+            aria-pressed={theme === "blue"}
+            onClick={() => onThemeChange("blue")}
+          >
+            Azul
           </button>
         </div>
       ) : null}

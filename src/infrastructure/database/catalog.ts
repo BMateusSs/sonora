@@ -15,11 +15,13 @@ import {
   ne,
   sql,
 } from "drizzle-orm";
-import { pointsForPosition, SALES_WEIGHTS, weeklySales } from "@/domain/charts/sales";
+import { pointsForPosition, weeklySales } from "@/domain/charts/sales";
+import { DEFAULT_CHART_RULES, type CertificationThresholds, type CertificationThresholdsByKind, type ChartPositionLimits, type SalesWeights } from "@/domain/charts/settings";
 import { certificationForSales } from "@/domain/charts/certification";
 import { sortCatalogItems, type CatalogSort, type ChartKind } from "@/domain/charts/types";
 import { database } from "./client";
 import {
+  albumDebutOverride,
   album,
   artist,
   chartEdition,
@@ -85,13 +87,29 @@ export interface CatalogPage {
 }
 
 export type StatisticsMetric = "sales" | "number-one-weeks" | "chart-weeks" | "consecutive-weeks"
-  | "album-track-peaks" | "artist-track-peaks" | "artist-album-peaks" | "album-certifications" | "track-certifications" | "artist-certifications";
+  | "weekly-plays" | "weekly-plays-growth" | "weekly-position-gains" | "best-debuts" | "artist-weekly-dominance"
+  | "album-track-peaks" | "artist-track-peaks" | "artist-album-peaks"
+  | "album-certifications" | "track-certifications" | "artist-certifications";
 
 export interface StatisticsRecord {
   item: CatalogItem;
   weeksAtNumberOne: number;
   firstWeek: number | null;
   albumName: string | null;
+  peakWeeklyPlays: number;
+  peakWeeklySales: number;
+  peakPlayWeek: number | null;
+  previousWeeklyPlays: number | null;
+  weeklyPlayChange: number;
+  previousPosition: number | null;
+  currentWeekPosition: number | null;
+  weeklyPositionGain: number;
+  debutPosition: number | null;
+  debutPlays: number;
+  debutWeek: number | null;
+  weeklyAlbumCount: number;
+  weeklyTrackCount: number;
+  weeklyChartEntryCount: number;
   longestStreak: number;
   streakStartWeek: number | null;
   streakEndWeek: number | null;
@@ -112,6 +130,7 @@ export interface StatisticsPage {
   totalPages: number;
   topThreshold: number;
   maxPositions: number;
+  certificationThresholds: CertificationThresholds;
   leaders: Record<StatisticsMetric, StatisticsRecord | null>;
   items: StatisticsRecord[];
 }
@@ -123,11 +142,16 @@ export async function findProfileId(username: string): Promise<number | null> {
   return profile?.id ?? null;
 }
 
-export async function getChartLimits(profileId: number): Promise<{ latestWeekNumber: number; maxPositions: number }> {
+export async function getChartLimits(profileId: number, kind: ChartKind): Promise<{
+  latestWeekNumber: number;
+  maxPositions: number;
+  certificationThresholds: CertificationThresholdsByKind;
+}> {
   const context = await getChartContext(profileId);
   return {
     latestWeekNumber: context?.latestWeekNumber ?? 0,
-    maxPositions: context?.maxPositions ?? 0,
+    maxPositions: (context?.positionLimits ?? DEFAULT_CHART_RULES.positionLimits)[kind],
+    certificationThresholds: context?.certificationThresholds ?? DEFAULT_CHART_RULES.certificationThresholds,
   };
 }
 
@@ -151,6 +175,40 @@ export async function getCatalogItem(profileId: number, kind: ChartKind, itemId:
   return items.find((item) => item.id === itemId) ?? null;
 }
 
+export async function getAlbumDebutWeek(profileId: number, albumId: number): Promise<number | null> {
+  const [override] = await database.select({ weekNumber: albumDebutOverride.weekNumber })
+    .from(albumDebutOverride)
+    .where(and(eq(albumDebutOverride.profileId, profileId), eq(albumDebutOverride.albumId, albumId)));
+  return override?.weekNumber ?? null;
+}
+
+export async function saveAlbumDebutWeek(profileId: number, albumId: number, weekNumber: number): Promise<boolean> {
+  const [existingAlbum] = await database.select({ id: album.id }).from(album)
+    .where(and(eq(album.id, albumId), isNull(album.mergedIntoId)));
+  if (!existingAlbum) return false;
+
+  const context = await getChartContext(profileId);
+  if (!context) return false;
+  const history = await getChartRows(context.chartSetId, context.throughAt, "album", albumId);
+  if (!history.some((point) => point.weekNumber === weekNumber)) return false;
+
+  await database.insert(albumDebutOverride).values({ profileId, albumId, weekNumber })
+    .onConflictDoUpdate({
+      target: [albumDebutOverride.profileId, albumDebutOverride.albumId],
+      set: { weekNumber, updatedAt: new Date() },
+    });
+  return true;
+}
+
+export async function clearAlbumDebutWeek(profileId: number, albumId: number): Promise<boolean> {
+  const [existingAlbum] = await database.select({ id: album.id }).from(album)
+    .where(and(eq(album.id, albumId), isNull(album.mergedIntoId)));
+  if (!existingAlbum) return false;
+  await database.delete(albumDebutOverride)
+    .where(and(eq(albumDebutOverride.profileId, profileId), eq(albumDebutOverride.albumId, albumId)));
+  return true;
+}
+
 export async function getStatisticsPage(
   profileId: number,
   kind: ChartKind,
@@ -160,7 +218,16 @@ export async function getStatisticsPage(
 ): Promise<StatisticsPage> {
   const catalogItems = await getCatalogItems(profileId, kind);
   const context = await getChartContext(profileId);
-  const maxPositions = context?.maxPositions ?? 0;
+  const limitKind: ChartKind = metric === "artist-album-peaks" ? "album"
+    : metric === "album-track-peaks" || metric === "artist-track-peaks" ? "track" : kind;
+  const maxPositions = context?.positionLimits[limitKind] ?? 0;
+  const certificationRules = context?.certificationThresholds ?? DEFAULT_CHART_RULES.certificationThresholds;
+  const certificationThresholds = kind === "track" ? certificationRules.track : certificationRules.album;
+  const albumDebutOverrides = kind === "album"
+    ? await database.select({ albumId: albumDebutOverride.albumId, weekNumber: albumDebutOverride.weekNumber })
+      .from(albumDebutOverride).where(eq(albumDebutOverride.profileId, profileId))
+    : [];
+  const albumDebutWeeks = new Map(albumDebutOverrides.map((override) => [override.albumId, override.weekNumber]));
   if (metric === "album-track-peaks" && kind !== "album") {
     throw new RangeError("A estatística de faixas por posição só se aplica a álbuns.");
   }
@@ -171,6 +238,9 @@ export async function getStatisticsPage(
     throw new RangeError("A estatística de certificações não se aplica a esta categoria.");
   }
   if (metric === "artist-certifications" && kind !== "artist") throw new RangeError("A estatística de certificados só se aplica a artistas.");
+  if (metric === "artist-weekly-dominance" && kind !== "artist") {
+    throw new RangeError("A estatística de artistas dominantes só se aplica a artistas.");
+  }
   const needsTopThreshold = metric === "album-track-peaks" || metric === "artist-track-peaks" || metric === "artist-album-peaks";
   if (needsTopThreshold && (!Number.isInteger(topThreshold) || topThreshold < 1 || topThreshold > maxPositions)) {
     throw new RangeError(`top precisa estar entre 1 e ${maxPositions}.`);
@@ -197,37 +267,90 @@ export async function getStatisticsPage(
     ? await getArtistPeakItems(context, "album", topThreshold)
     : new Map<number, Set<number>>();
   const artistCertificationCounts = kind === "artist"
-    ? await getArtistCertificationCounts(profileId)
+    ? await getArtistCertificationCounts(profileId, certificationRules)
     : new Map<number, { gold: number; platinum: number; diamond: number; total: number }>();
-  const records = catalogItems.map((item) => ({
-    item,
-    weeksAtNumberOne: item.history.filter((point) => point.position === 1).length,
-    firstWeek: item.history[0]?.weekNumber ?? null,
-    albumName: item.kind === "track" ? albumNameByTrack.get(item.id) ?? null : null,
-    ...getLongestStreak(item.history.map((point) => point.weekNumber)),
-    qualifyingTracks: kind === "artist" ? artistTrackItems.get(item.id)?.size ?? 0 : qualifyingTracksByAlbum.get(item.id) ?? 0,
-    qualifyingAlbums: artistAlbumItems.get(item.id)?.size ?? 0,
-    goldCertifications: artistCertificationCounts.get(item.id)?.gold ?? 0,
-    platinumCertifications: artistCertificationCounts.get(item.id)?.platinum ?? 0,
-    diamondCertifications: artistCertificationCounts.get(item.id)?.diamond ?? 0,
-    totalCertifications: artistCertificationCounts.get(item.id)?.total ?? 0,
-  }));
+  const records: StatisticsRecord[] = catalogItems.map((item) => {
+    const firstChartPoint = item.history[0] ?? null;
+    const selectedDebutWeek = kind === "album" ? albumDebutWeeks.get(item.id) : undefined;
+    const debutPoint = selectedDebutWeek === undefined
+      ? firstChartPoint
+      : item.history.find((point) => point.weekNumber === selectedDebutWeek) ?? firstChartPoint;
+    return {
+      item,
+      weeksAtNumberOne: item.history.filter((point) => point.position === 1).length,
+      firstWeek: debutPoint?.weekNumber ?? null,
+      albumName: item.kind === "track" ? albumNameByTrack.get(item.id) ?? null : null,
+      ...getPeakWeek(item.history),
+      previousWeeklyPlays: null,
+      weeklyPlayChange: 0,
+      previousPosition: null,
+      currentWeekPosition: null,
+      weeklyPositionGain: 0,
+      debutPosition: debutPoint?.position ?? null,
+      debutPlays: debutPoint?.plays ?? 0,
+      debutWeek: debutPoint?.weekNumber ?? null,
+      weeklyAlbumCount: 0,
+      weeklyTrackCount: 0,
+      weeklyChartEntryCount: 0,
+      ...getLongestStreak(item.history.map((point) => point.weekNumber)),
+      qualifyingTracks: kind === "artist" ? artistTrackItems.get(item.id)?.size ?? 0 : qualifyingTracksByAlbum.get(item.id) ?? 0,
+      qualifyingAlbums: artistAlbumItems.get(item.id)?.size ?? 0,
+      goldCertifications: artistCertificationCounts.get(item.id)?.gold ?? 0,
+      platinumCertifications: artistCertificationCounts.get(item.id)?.platinum ?? 0,
+      diamondCertifications: artistCertificationCounts.get(item.id)?.diamond ?? 0,
+      totalCertifications: artistCertificationCounts.get(item.id)?.total ?? 0,
+    };
+  });
+  const weeklyPlayRecords = records.flatMap((record) => record.item.history
+    .map((point, index, history) => {
+      const previous = history[index - 1]?.weekNumber === point.weekNumber - 1 ? history[index - 1] : null;
+      return {
+        ...record,
+        peakWeeklyPlays: point.plays,
+        peakWeeklySales: point.sales,
+        peakPlayWeek: point.weekNumber,
+        previousWeeklyPlays: previous?.plays ?? null,
+        weeklyPlayChange: previous ? point.plays - previous.plays : 0,
+        previousPosition: previous?.position ?? null,
+        currentWeekPosition: point.position,
+        weeklyPositionGain: previous ? previous.position - point.position : 0,
+      };
+    }))
+    .filter((record) => record.peakWeeklyPlays > 0);
+  const weeklyPlayGrowthRecords = weeklyPlayRecords.filter((record) =>
+    record.previousWeeklyPlays !== null && record.weeklyPlayChange > 0);
+  const weeklyPositionGainRecords = weeklyPlayRecords.filter((record) =>
+    record.previousPosition !== null && record.weeklyPositionGain > 0);
+  const debutRecords = records.filter((record) => record.debutPosition !== null);
+  const artistWeeklyDominanceRecords = kind === "artist" && context
+    ? await getArtistWeeklyDominanceRecords(context, records)
+    : [];
   const leaders = {
     sales: bestRecord(records, "sales"),
     "number-one-weeks": bestRecord(records, "number-one-weeks"),
     "chart-weeks": bestRecord(records, "chart-weeks"),
     "consecutive-weeks": bestRecord(records, "consecutive-weeks"),
+    "weekly-plays": bestRecord(weeklyPlayRecords, "weekly-plays"),
+    "weekly-plays-growth": bestRecord(weeklyPlayGrowthRecords, "weekly-plays-growth"),
+    "weekly-position-gains": bestRecord(weeklyPositionGainRecords, "weekly-position-gains"),
+    "best-debuts": bestRecord(debutRecords, "best-debuts"),
+    "artist-weekly-dominance": kind === "artist" ? bestRecord(artistWeeklyDominanceRecords, "artist-weekly-dominance") : null,
     "album-track-peaks": kind === "album" ? bestRecord(records, "album-track-peaks") : null,
     "artist-track-peaks": kind === "artist" ? bestRecord(records, "artist-track-peaks") : null,
     "artist-album-peaks": kind === "artist" ? bestRecord(records, "artist-album-peaks") : null,
-    "album-certifications": kind === "album" ? bestRecord(records.filter((record) => record.item.sales >= 500_000), "album-certifications") : null,
-    "track-certifications": kind === "track" ? bestRecord(records.filter((record) => record.item.sales >= 500_000), "track-certifications") : null,
+    "album-certifications": kind === "album" ? bestRecord(records.filter((record) => record.item.sales >= certificationThresholds.gold), "album-certifications") : null,
+    "track-certifications": kind === "track" ? bestRecord(records.filter((record) => record.item.sales >= certificationThresholds.gold), "track-certifications") : null,
     "artist-certifications": kind === "artist" ? bestRecord(records, "artist-certifications") : null,
   };
 
   const certificationMetric = metric === "album-certifications" || metric === "track-certifications";
-  const rankedItems = metric ? [...records]
-    .filter((record) => !certificationMetric || record.item.sales >= 500_000)
+  const metricRecords = metric === "weekly-plays" ? weeklyPlayRecords
+    : metric === "weekly-plays-growth" ? weeklyPlayGrowthRecords
+      : metric === "weekly-position-gains" ? weeklyPositionGainRecords
+        : metric === "best-debuts" ? debutRecords
+          : metric === "artist-weekly-dominance" ? artistWeeklyDominanceRecords : records;
+  const rankedItems = metric ? [...metricRecords]
+    .filter((record) => !certificationMetric || record.item.sales >= certificationThresholds.gold)
     .sort((left, right) => compareByMetric(left, right, metric)) : [];
   const totalPages = Math.max(1, Math.ceil(rankedItems.length / PAGE_SIZE));
   const boundedPage = Math.min(page, totalPages);
@@ -241,6 +364,7 @@ export async function getStatisticsPage(
     totalPages,
     topThreshold,
     maxPositions,
+    certificationThresholds,
     leaders,
     items: rankedItems.slice(start, start + PAGE_SIZE).map((record) => ({ ...record, item: { ...record.item, history: [] } })),
   };
@@ -255,15 +379,89 @@ function compareByMetric(left: StatisticsRecord, right: StatisticsRecord, metric
     : metric === "number-one-weeks" ? record.weeksAtNumberOne
       : metric === "chart-weeks" ? record.item.weeksOnChart
         : metric === "consecutive-weeks" ? record.longestStreak
+          : metric === "weekly-plays" ? record.peakWeeklyPlays
+            : metric === "weekly-plays-growth" ? record.weeklyPlayChange
+              : metric === "weekly-position-gains" ? record.weeklyPositionGain
+                : metric === "best-debuts" ? record.debutPosition ?? Number.MAX_SAFE_INTEGER
+                  : metric === "artist-weekly-dominance" ? record.weeklyChartEntryCount
           : metric === "album-track-peaks" ? record.qualifyingTracks
             : metric === "artist-track-peaks" ? record.qualifyingTracks
           : metric === "artist-album-peaks" ? record.qualifyingAlbums
             : metric === "artist-certifications" ? record.totalCertifications : record.item.sales;
+  if (metric === "best-debuts") {
+    return value(left) - value(right) || right.debutPlays - left.debutPlays
+      || left.item.name.localeCompare(right.item.name) || left.item.id - right.item.id;
+  }
+  if (metric === "weekly-plays-growth") {
+    return value(right) - value(left) || right.peakWeeklyPlays - left.peakWeeklyPlays
+      || left.item.name.localeCompare(right.item.name) || left.item.id - right.item.id
+      || (left.peakPlayWeek ?? 0) - (right.peakPlayWeek ?? 0);
+  }
+  if (metric === "weekly-position-gains") {
+    return value(right) - value(left) || (left.currentWeekPosition ?? 0) - (right.currentWeekPosition ?? 0)
+      || left.item.name.localeCompare(right.item.name) || left.item.id - right.item.id
+      || (left.peakPlayWeek ?? 0) - (right.peakPlayWeek ?? 0);
+  }
+  if (metric === "artist-weekly-dominance") {
+    return value(right) - value(left) || right.weeklyTrackCount - left.weeklyTrackCount
+      || right.weeklyAlbumCount - left.weeklyAlbumCount || left.item.name.localeCompare(right.item.name)
+      || left.item.id - right.item.id || (left.peakPlayWeek ?? 0) - (right.peakPlayWeek ?? 0);
+  }
+  if (metric === "weekly-plays") {
+    return value(right) - value(left) || right.peakWeeklySales - left.peakWeeklySales
+      || left.item.name.localeCompare(right.item.name) || left.item.id - right.item.id
+      || (left.peakPlayWeek ?? 0) - (right.peakPlayWeek ?? 0);
+  }
   return value(right) - value(left) || right.item.sales - left.item.sales || right.item.plays - left.item.plays
     || left.item.name.localeCompare(right.item.name) || left.item.id - right.item.id;
 }
 
-async function getArtistCertificationCounts(profileId: number) {
+function getPeakWeek(history: CatalogItem["history"]): Pick<StatisticsRecord, "peakWeeklyPlays" | "peakWeeklySales" | "peakPlayWeek"> {
+  const peak = history.reduce<(typeof history)[number] | null>((current, point) =>
+    current === null || point.plays > current.plays ? point : current, null);
+  return {
+    peakWeeklyPlays: peak?.plays ?? 0,
+    peakWeeklySales: peak?.sales ?? 0,
+    peakPlayWeek: peak?.weekNumber ?? null,
+  };
+}
+
+async function getArtistWeeklyDominanceRecords(context: ChartContext, records: StatisticsRecord[]): Promise<StatisticsRecord[]> {
+  const [albumRows, trackRows] = await Promise.all([
+    getChartRows(context.chartSetId, context.throughAt, "album"),
+    getChartRows(context.chartSetId, context.throughAt, "track"),
+  ]);
+  const countsByWeek = new Map<number, Map<number, { albums: number; tracks: number }>>();
+  const addEntries = (rows: CatalogChartRow[], category: "albums" | "tracks") => {
+    for (const row of rows) {
+      const artists = countsByWeek.get(row.weekNumber) ?? new Map<number, { albums: number; tracks: number }>();
+      const counts = artists.get(row.artistId) ?? { albums: 0, tracks: 0 };
+      counts[category] += 1;
+      artists.set(row.artistId, counts);
+      countsByWeek.set(row.weekNumber, artists);
+    }
+  };
+  addEntries(albumRows, "albums");
+  addEntries(trackRows, "tracks");
+
+  const recordsByArtist = new Map(records.map((record) => [record.item.id, record]));
+  return [...countsByWeek].flatMap(([weekNumber, artists]) => [...artists].flatMap(([artistId, counts]) => {
+    const record = recordsByArtist.get(artistId);
+    if (!record) return [];
+    const total = counts.albums + counts.tracks;
+    return [{
+      ...record,
+      peakWeeklyPlays: total,
+      peakWeeklySales: 0,
+      peakPlayWeek: weekNumber,
+      weeklyAlbumCount: counts.albums,
+      weeklyTrackCount: counts.tracks,
+      weeklyChartEntryCount: total,
+    }];
+  }));
+}
+
+async function getArtistCertificationCounts(profileId: number, thresholds: CertificationThresholdsByKind) {
   const [albums, tracks, albumArtists, trackArtists] = await Promise.all([
     getCatalogItems(profileId, "album"),
     getCatalogItems(profileId, "track"),
@@ -271,8 +469,8 @@ async function getArtistCertificationCounts(profileId: number) {
     database.select({ id: track.id, artistId: track.primaryArtistId }).from(track),
   ]);
   const counts = new Map<number, { gold: number; platinum: number; diamond: number; total: number }>();
-  const add = (artistId: number, sales: number) => {
-    const certificate = certificationForSales(sales);
+  const add = (artistId: number, sales: number, kind: "album" | "track") => {
+    const certificate = certificationForSales(sales, thresholds[kind]);
     if (!certificate) return;
     const count = counts.get(artistId) ?? { gold: 0, platinum: 0, diamond: 0, total: 0 };
     count[certificate.tier] += 1;
@@ -281,8 +479,8 @@ async function getArtistCertificationCounts(profileId: number) {
   };
   const albumSales = new Map(albums.map((item) => [item.id, item.sales]));
   const trackSales = new Map(tracks.map((item) => [item.id, item.sales]));
-  for (const item of albumArtists) add(item.artistId, albumSales.get(item.id) ?? 0);
-  for (const item of trackArtists) add(item.artistId, trackSales.get(item.id) ?? 0);
+  for (const item of albumArtists) add(item.artistId, albumSales.get(item.id) ?? 0, "album");
+  for (const item of trackArtists) add(item.artistId, trackSales.get(item.id) ?? 0, "track");
   return counts;
 }
 
@@ -576,7 +774,7 @@ export async function getItemHistory(
   const rows = await getChartRows(context.chartSetId, context.throughAt, kind, itemId);
   return rows.map((row) => {
     const points = kind === "artist" ? 0 : pointsForPosition(row.position);
-    const sales = kind === "artist" ? 0 : weeklySales(kind, row.position, row.plays);
+    const sales = kind === "artist" ? 0 : weeklySales(kind, row.position, row.plays, context.salesWeights);
     return { ...row, points, sales };
   });
 }
@@ -637,10 +835,11 @@ async function getCatalogItems(profileId: number, kind: ChartKind): Promise<Cata
   const entities = await getEntities(profileId, kind);
   const playsByItem = await getPlayTotals(profileId, kind, context.firstPeriodStart, context.scrobbleThroughAt);
   const ownRows = await getChartRows(context.chartSetId, context.throughAt, kind);
-  const historyByItem = groupHistory(ownRows, kind);
+  const historyByItem = groupHistory(ownRows, kind, context.salesWeights);
 
   let artistPoints = new Map<number, number>();
   let artistSales = new Map<number, number>();
+  let artistWeeklySales = new Map<number, Map<number, number>>();
   if (kind === "artist") {
     const [albumRows, trackRows, albumPlayTotals] = await Promise.all([
       getChartRows(context.chartSetId, context.throughAt, "album"),
@@ -648,26 +847,30 @@ async function getCatalogItems(profileId: number, kind: ChartKind): Promise<Cata
       getArtistAlbumPlayTotals(profileId, context.firstPeriodStart, context.scrobbleThroughAt),
     ]);
     artistPoints = sumArtistPoints(albumRows, trackRows);
-    artistSales = sumArtistSales(albumRows, trackRows, playsByItem, albumPlayTotals);
+    artistSales = sumArtistSales(albumRows, trackRows, playsByItem, albumPlayTotals, context.salesWeights);
+    artistWeeklySales = sumArtistWeeklySales(albumRows, trackRows, context.salesWeights);
   }
 
   const items = entities.map((entity) => {
     const history = historyByItem.get(entity.id) ?? [];
+    const itemHistory = kind === "artist"
+      ? history.map((point) => ({ ...point, sales: artistWeeklySales.get(entity.id)?.get(point.weekNumber) ?? 0 }))
+      : history;
     const plays = playsByItem.get(entity.id) ?? 0;
     const points = kind === "artist" ? artistPoints.get(entity.id) ?? 0
       : history.reduce((sum, point) => sum + point.points, 0);
     const sales = kind === "artist" ? artistSales.get(entity.id) ?? 0
-      : plays * SALES_WEIGHTS[kind].plays + points * SALES_WEIGHTS[kind].points;
+      : plays * context.salesWeights[kind].plays + points * context.salesWeights[kind].points;
     return {
       ...entity,
       kind,
       plays,
       points,
       sales,
-      peak: history.length === 0 ? null : Math.min(...history.map((point) => point.position)),
-      weeksOnChart: history.length,
-      currentPosition: history.at(-1)?.weekNumber === context.latestWeekNumber ? history.at(-1)?.position ?? null : null,
-      history,
+      peak: itemHistory.length === 0 ? null : Math.min(...itemHistory.map((point) => point.position)),
+      weeksOnChart: itemHistory.length,
+      currentPosition: itemHistory.at(-1)?.weekNumber === context.latestWeekNumber ? itemHistory.at(-1)?.position ?? null : null,
+      history: itemHistory,
       overallRank: 0,
     } satisfies CatalogItem;
   });
@@ -682,11 +885,19 @@ interface ChartContext {
   throughAt: Date;
   scrobbleThroughAt: Date;
   latestWeekNumber: number;
-  maxPositions: number;
+  positionLimits: ChartPositionLimits;
+  salesWeights: SalesWeights;
+  certificationThresholds: CertificationThresholdsByKind;
 }
 
 async function getChartContext(profileId: number): Promise<ChartContext | null> {
-  const [set] = await database.select({ id: chartSet.id, firstPeriodStart: chartSet.firstPeriodStart, maxPositions: chartSet.maxPositions })
+  const [set] = await database.select({
+    id: chartSet.id,
+    firstPeriodStart: chartSet.firstPeriodStart,
+    positionLimits: chartSet.positionLimits,
+    salesWeights: chartSet.salesWeights,
+    certificationThresholds: chartSet.certificationThresholds,
+  })
     .from(chartSet).where(eq(chartSet.profileId, profileId));
   if (!set) return null;
 
@@ -703,7 +914,9 @@ async function getChartContext(profileId: number): Promise<ChartContext | null> 
     throughAt: period.endsAt,
     scrobbleThroughAt: new Date(),
     latestWeekNumber: period.weekNumber,
-    maxPositions: set.maxPositions,
+    positionLimits: set.positionLimits,
+    salesWeights: set.salesWeights,
+    certificationThresholds: set.certificationThresholds,
   };
 }
 
@@ -892,11 +1105,11 @@ async function getChartRows(
     : [{ ...row, itemId: row.itemId, artistId: row.artistId }]);
 }
 
-function groupHistory(rows: CatalogChartRow[], kind: ChartKind): Map<number, CatalogHistoryPoint[]> {
+function groupHistory(rows: CatalogChartRow[], kind: ChartKind, salesWeights: SalesWeights): Map<number, CatalogHistoryPoint[]> {
   const historyByItem = new Map<number, CatalogHistoryPoint[]>();
   for (const row of rows) {
     const points = kind === "artist" ? 0 : pointsForPosition(row.position);
-    const sales = kind === "artist" ? 0 : weeklySales(kind, row.position, row.plays);
+    const sales = kind === "artist" ? 0 : weeklySales(kind, row.position, row.plays, salesWeights);
     const history = historyByItem.get(row.itemId) ?? [];
     history.push({
       weekNumber: row.weekNumber,
@@ -925,13 +1138,31 @@ function sumArtistSales(
   trackRows: CatalogChartRow[],
   trackPlaysByArtist: Map<number, number>,
   albumPlaysByArtist: Map<number, number>,
+  salesWeights: SalesWeights,
 ): Map<number, number> {
   const totals = new Map<number, number>();
-  for (const [artistId, plays] of trackPlaysByArtist) addToMap(totals, artistId, plays * SALES_WEIGHTS.track.plays);
-  for (const [artistId, plays] of albumPlaysByArtist) addToMap(totals, artistId, plays * SALES_WEIGHTS.album.plays);
-  for (const row of albumRows) addToMap(totals, row.artistId, pointsForPosition(row.position) * SALES_WEIGHTS.album.points);
-  for (const row of trackRows) addToMap(totals, row.artistId, pointsForPosition(row.position) * SALES_WEIGHTS.track.points);
+  for (const [artistId, plays] of trackPlaysByArtist) addToMap(totals, artistId, plays * salesWeights.track.plays);
+  for (const [artistId, plays] of albumPlaysByArtist) addToMap(totals, artistId, plays * salesWeights.album.plays);
+  for (const row of albumRows) addToMap(totals, row.artistId, pointsForPosition(row.position) * salesWeights.album.points);
+  for (const row of trackRows) addToMap(totals, row.artistId, pointsForPosition(row.position) * salesWeights.track.points);
   return totals;
+}
+
+function sumArtistWeeklySales(
+  albumRows: CatalogChartRow[],
+  trackRows: CatalogChartRow[],
+  salesWeights: SalesWeights,
+): Map<number, Map<number, number>> {
+  const totals = new Map<number, Map<number, number>>();
+  for (const row of albumRows) addWeeklyArtistSales(totals, row, weeklySales("album", row.position, row.plays, salesWeights));
+  for (const row of trackRows) addWeeklyArtistSales(totals, row, weeklySales("track", row.position, row.plays, salesWeights));
+  return totals;
+}
+
+function addWeeklyArtistSales(totals: Map<number, Map<number, number>>, row: CatalogChartRow, sales: number): void {
+  const weeklyTotals = totals.get(row.artistId) ?? new Map<number, number>();
+  addToMap(weeklyTotals, row.weekNumber, sales);
+  totals.set(row.artistId, weeklyTotals);
 }
 
 function addToMap(target: Map<number, number>, key: number, value: number): void {

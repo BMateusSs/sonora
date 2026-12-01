@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   uniqueIndex,
@@ -10,6 +11,7 @@ import {
   timestamp,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { CertificationThresholdsByKind, ChartPositionLimits, RankingTieBreaker, SalesWeights } from "@/domain/charts/settings";
 
 export const chartKind = pgEnum("chart_kind", ["artist", "album", "track"]);
 export const editionStatus = pgEnum("edition_status", ["open", "final", "superseded"]);
@@ -115,6 +117,17 @@ export const yearEndImageOverride = pgTable("year_end_image_override", {
   check("ck_year_end_image_override_year", sql.raw('"year" BETWEEN 1900 AND 9999')),
 ]);
 
+export const albumDebutOverride = pgTable("album_debut_override", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  profileId: bigint("profile_id", { mode: "number" }).notNull().references(() => lastfmProfile.id),
+  albumId: bigint("album_id", { mode: "number" }).notNull().references(() => album.id),
+  weekNumber: integer("week_number").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("ux_album_debut_override_profile_album").on(table.profileId, table.albumId),
+  check("ck_album_debut_override_week_number", sql`week_number > 0`),
+]);
+
 export const scrobble = pgTable("scrobble", {
   id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
   profileId: bigint("profile_id", { mode: "number" }).notNull().references(() => lastfmProfile.id),
@@ -132,6 +145,13 @@ export const chartSet = pgTable("chart_set", {
   weekStartsOn: integer("week_starts_on").notNull(),
   firstPeriodStart: timestamp("first_period_start", { withTimezone: true }).notNull(),
   maxPositions: integer("max_positions").notNull().default(50),
+  positionLimits: jsonb("position_limits").$type<ChartPositionLimits>().notNull()
+    .default(sql`'{"artist":50,"album":50,"track":50}'::jsonb`),
+  rankingTieBreaker: text("ranking_tie_breaker").$type<RankingTieBreaker>().notNull().default("oldest-scrobble"),
+  salesWeights: jsonb("sales_weights").$type<SalesWeights>().notNull()
+    .default(sql`'{"album":{"plays":1000,"points":800},"track":{"plays":10000,"points":1500}}'::jsonb`),
+  certificationThresholds: jsonb("certification_thresholds").$type<CertificationThresholdsByKind>().notNull()
+    .default(sql`'{"album":{"gold":500000,"platinum":1000000,"diamond":10000000},"track":{"gold":500000,"platinum":1000000,"diamond":10000000}}'::jsonb`),
 });
 
 export const chartPeriod = pgTable("chart_period", {

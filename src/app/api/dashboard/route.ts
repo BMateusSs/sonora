@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gte, isNotNull, isNull, lt, lte } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { database } from "@/infrastructure/database/client";
-import { SALES_WEIGHTS, pointsForPosition } from "@/domain/charts/sales";
+import { pointsForPosition } from "@/domain/charts/sales";
 import { chartEdition, chartEntry, chartPeriod, chartSet, lastfmProfile, scrobble, syncState } from "@/infrastructure/database/schema";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ export async function GET() {
   if (!profile) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
 
   const [[set], [sync], [scrobbleTotal]] = await Promise.all([
-    database.select({ id: chartSet.id, timezone: chartSet.timezone }).from(chartSet)
+    database.select({ id: chartSet.id, timezone: chartSet.timezone, salesWeights: chartSet.salesWeights }).from(chartSet)
       .where(and(eq(chartSet.profileId, profile.id), eq(chartSet.name, "Sonora"))).limit(1),
     database.select({
       updatedAt: syncState.updatedAt,
@@ -38,14 +38,14 @@ export async function GET() {
     periods[1] ? getChartPoints(periods[1].id) : Promise.resolve({ album: 0, track: 0 }),
   ]);
 
-  const sales = currentStats.albumPlays * SALES_WEIGHTS.album.plays
-    + currentStats.trackPlays * SALES_WEIGHTS.track.plays
-    + currentPoints.album * SALES_WEIGHTS.album.points
-    + currentPoints.track * SALES_WEIGHTS.track.points;
-  const previousSales = previousStats.albumPlays * SALES_WEIGHTS.album.plays
-    + previousStats.trackPlays * SALES_WEIGHTS.track.plays
-    + previousPoints.album * SALES_WEIGHTS.album.points
-    + previousPoints.track * SALES_WEIGHTS.track.points;
+  const sales = currentStats.albumPlays * set.salesWeights.album.plays
+    + currentStats.trackPlays * set.salesWeights.track.plays
+    + currentPoints.album * set.salesWeights.album.points
+    + currentPoints.track * set.salesWeights.track.points;
+  const previousSales = previousStats.albumPlays * set.salesWeights.album.plays
+    + previousStats.trackPlays * set.salesWeights.track.plays
+    + previousPoints.album * set.salesWeights.album.points
+    + previousPoints.track * set.salesWeights.track.points;
 
   return NextResponse.json({
     week: { number: periods[0].weekNumber, startsAt: periods[0].startsAt, endsAt: periods[0].endsAt, timezone: set.timezone },

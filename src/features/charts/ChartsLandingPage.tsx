@@ -1,9 +1,30 @@
-import SiteHeader from "@/features/shared/SiteHeader";
+"use client";
 
-export default function ChartsLandingPage() {
+import { useLayoutEffect, useState } from "react";
+import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
+
+export default function ChartsLandingPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
+
+  useLayoutEffect(() => {
+    if (document.cookie.includes("sonora-theme=")) return;
+    const savedTheme = window.localStorage.getItem("sonora-home-theme");
+    if (isAppTheme(savedTheme)) {
+      setTheme(savedTheme);
+      document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
+    }
+  }, []);
+
+  function changeTheme(nextTheme: AppTheme) {
+    setTheme(nextTheme);
+    window.localStorage.setItem("sonora-home-theme", nextTheme);
+    document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;
+  }
+
   return (
-    <main className="sonora-shell">
-      <SiteHeader active="charts" />
+    <main className={`sonora-shell home-theme-${theme}`}>
+      <SiteHeader active="charts" theme={theme} onThemeChange={changeTheme} />
       <section className="charts-hub">
         <span className="eyebrow">Explore seus rankings</span>
         <h1 className="charts-hub-title">Charts</h1>

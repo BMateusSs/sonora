@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { ChartKind } from "@/domain/charts/types";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 interface NumberOne {
   kind: ChartKind;
@@ -21,9 +22,9 @@ const categories: Array<{ kind: ChartKind; label: string }> = [
   { kind: "track", label: "Músicas" },
 ];
 
-export default function NumberOnesPage({ initialTheme = "light" }: { initialTheme?: "light" | "dark" }) {
+export default function NumberOnesPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
   const [items, setItems] = useState<NumberOne[]>([]);
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [kind, setKind] = useState<ChartKind>("track");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -36,7 +37,7 @@ export default function NumberOnesPage({ initialTheme = "light" }: { initialThem
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
@@ -61,7 +62,7 @@ export default function NumberOnesPage({ initialTheme = "light" }: { initialThem
 
   const visibleItems = filteredItems.slice((page - 1) * pageSize, page * pageSize);
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;

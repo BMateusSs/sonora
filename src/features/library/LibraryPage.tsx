@@ -7,6 +7,7 @@ import CatalogSortControl from "@/features/catalog/CatalogSortControl";
 import { formatNumber, formatSales } from "@/features/catalog/format";
 import type { CatalogPageView, CatalogItemView } from "@/features/catalog/types";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 const tabs: Array<{ kind: ChartKind; label: string }> = [
   { kind: "artist", label: "Artistas" },
@@ -14,8 +15,8 @@ const tabs: Array<{ kind: ChartKind; label: string }> = [
   { kind: "track", label: "Músicas" },
 ];
 
-export default function LibraryPage({ initialTheme = "light" }: { initialTheme?: "light" | "dark" }) {
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+export default function LibraryPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [kind, setKind] = useState<ChartKind>("artist");
   const [sort, setSort] = useState<CatalogSort>("points");
   const [pageNumber, setPageNumber] = useState(1);
@@ -26,13 +27,13 @@ export default function LibraryPage({ initialTheme = "light" }: { initialTheme?:
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
   }, []);
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;

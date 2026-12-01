@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { database } from "@/infrastructure/database/client";
 import { chartPeriod, chartSet, lastfmProfile } from "@/infrastructure/database/schema";
-import { SALES_WEIGHTS } from "@/domain/charts/sales";
 import { certificationForSales } from "@/domain/charts/certification";
 
 export const dynamic = "force-dynamic";
@@ -32,13 +31,19 @@ export async function GET() {
   const [profile] = await database.select({ id: lastfmProfile.id }).from(lastfmProfile)
     .where(eq(lastfmProfile.username, normalizedUsername));
   if (!profile) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
-  const [set] = await database.select({ id: chartSet.id, timezone: chartSet.timezone, firstPeriodStart: chartSet.firstPeriodStart }).from(chartSet)
+  const [set] = await database.select({
+    id: chartSet.id,
+    timezone: chartSet.timezone,
+    firstPeriodStart: chartSet.firstPeriodStart,
+    salesWeights: chartSet.salesWeights,
+    certificationThresholds: chartSet.certificationThresholds,
+  }).from(chartSet)
     .where(and(eq(chartSet.profileId, profile.id), eq(chartSet.name, "Sonora")));
   if (!set) return NextResponse.json({ error: "Chart ainda não foi criado." }, { status: 404 });
   const [latestPeriod] = await database.select({ endsAt: chartPeriod.endsAt }).from(chartPeriod)
     .where(and(eq(chartPeriod.chartSetId, set.id), lte(chartPeriod.endsAt, new Date())))
     .orderBy(desc(chartPeriod.weekNumber)).limit(1);
-  if (!latestPeriod) return NextResponse.json({ thresholds: { gold: 500_000, platinum: 1_000_000, diamond: 10_000_000 }, recent: [], most: [] });
+  if (!latestPeriod) return NextResponse.json({ thresholds: set.certificationThresholds, recent: [], most: [] });
   const throughAt = latestPeriod.endsAt;
 
   const annualRows = await database.execute<AnnualItemRow>(sql`
@@ -71,7 +76,7 @@ export async function GET() {
   const bonusRows = await database.execute<AnnualBonusRow>(sql`
     WITH chart_entries AS (
       SELECT period.starts_at, 'album'::text AS kind, entry.album_id AS item_id,
-        GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.album.points} AS bonus
+        GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.album.points} AS bonus
       FROM chart_entry entry
       JOIN chart_edition edition ON edition.id = entry.edition_id
       JOIN chart_period period ON period.id = edition.period_id
@@ -79,7 +84,7 @@ export async function GET() {
         AND entry.album_id IS NOT NULL AND period.ends_at <= ${throughAt}
       UNION ALL
       SELECT period.starts_at, 'track', entry.track_id,
-        GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.track.points}
+        GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.track.points}
       FROM chart_entry entry
       JOIN chart_edition edition ON edition.id = entry.edition_id
       JOIN chart_period period ON period.id = edition.period_id
@@ -109,13 +114,13 @@ export async function GET() {
     const year = Number(row.year);
     const plays = Number(row.plays);
     const pointsSales = bonuses.get(`${row.kind}:${row.item_id}:${year}`) ?? 0;
-    item.years.push({ year, sales: plays * SALES_WEIGHTS[row.kind].plays + pointsSales });
+    item.years.push({ year, sales: plays * set.salesWeights[row.kind].plays + pointsSales });
     grouped.set(key, item);
   }
 
   const certified = [...grouped.values()].flatMap((item) => {
     const totalSales = item.years.reduce((sum, entry) => sum + entry.sales, 0);
-    const certificate = certificationForSales(totalSales);
+    const certificate = certificationForSales(totalSales, set.certificationThresholds[item.kind]);
     if (!certificate) return [];
     let cumulative = 0;
     const yearReached = item.years.find((entry) => {
@@ -132,7 +137,7 @@ export async function GET() {
   const sortRecent = (a: (typeof certified)[number], b: (typeof certified)[number]) => b.year - a.year || b.sales - a.sales || a.name.localeCompare(b.name);
   const sortMost = (a: (typeof certified)[number], b: (typeof certified)[number]) => b.sales - a.sales || a.name.localeCompare(b.name);
   return NextResponse.json({
-    thresholds: { gold: 500_000, platinum: 1_000_000, diamond: 10_000_000 },
+    thresholds: set.certificationThresholds,
     recent: [...certified].sort(sortRecent),
     most: [...certified].sort(sortMost),
   }, { headers: { "Cache-Control": "no-store" } });

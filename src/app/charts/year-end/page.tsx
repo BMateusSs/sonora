@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useState } from "react";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 type Kind = "artist" | "album" | "track";
 interface Entry { kind: Kind; itemId: number; name: string; artist: string | null; plays: number; sales: number; peak: number | null; weeksOnChart: number; position: number; imageUrl: string | null }
@@ -12,7 +13,7 @@ interface BannerImageResponse { year: number; yearImageUrl: string | null; image
 const categoryLabels: Record<Kind, string> = { artist: "Artistas", album: "Álbuns", track: "Músicas" };
 
 export default function YearEndPage() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<AppTheme>("light");
   const [years, setYears] = useState<YearsResponse | null>(null);
   const [data, setData] = useState<YearResponse | null>(null);
   const [year, setYear] = useState<number | null>(null);
@@ -25,10 +26,10 @@ export default function YearEndPage() {
 
   useLayoutEffect(() => {
     const cookieTheme = document.cookie.split("; ").find((cookie) => cookie.startsWith("sonora-theme="))?.split("=")[1];
-    const savedTheme = cookieTheme === "light" || cookieTheme === "dark"
+    const savedTheme = isAppTheme(cookieTheme)
       ? cookieTheme
       : window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme !== "light" && savedTheme !== "dark") return;
+    if (!isAppTheme(savedTheme)) return;
     setTheme(savedTheme);
     document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
   }, []);
@@ -56,7 +57,7 @@ export default function YearEndPage() {
 
   const selectYear = (selected: number | null) => { setError(null); setYear(selected); };
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;

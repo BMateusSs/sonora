@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 type CertificationKind = "album" | "track";
 type Filter = "all" | CertificationKind;
@@ -24,13 +25,29 @@ const filters: Array<{ id: Filter; label: string }> = [
   { id: "track", label: "Músicas" },
 ];
 
-export default function CertificationsPage() {
+export default function CertificationsPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [data, setData] = useState<CertificationResponse | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [showAllRecent, setShowAllRecent] = useState(false);
   const [showAllMost, setShowAllMost] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (document.cookie.includes("sonora-theme=")) return;
+    const savedTheme = window.localStorage.getItem("sonora-home-theme");
+    if (isAppTheme(savedTheme)) {
+      setTheme(savedTheme);
+      document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
+    }
+  }, []);
+
+  function changeTheme(nextTheme: AppTheme) {
+    setTheme(nextTheme);
+    window.localStorage.setItem("sonora-home-theme", nextTheme);
+    document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;
+  }
 
   useEffect(() => {
     fetch("/api/certifications").then(readResponse<CertificationResponse>)
@@ -43,8 +60,8 @@ export default function CertificationsPage() {
   const recent = data ? filterItems(data.recent) : [];
   const most = data ? filterItems(data.most) : [];
 
-  return <main className="sonora-shell">
-    <SiteHeader active="certifications" />
+  return <main className={`sonora-shell home-theme-${theme}`}>
+    <SiteHeader active="certifications" theme={theme} onThemeChange={changeTheme} />
     <section className="certifications-page">
       <h1 className="certifications-title">Certificações</h1>
       <div className="certification-filters" role="tablist" aria-label="Filtrar certificações">

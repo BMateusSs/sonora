@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { pointsForPosition } from "@/domain/charts/sales";
 import type { ChartKind } from "@/domain/charts/types";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 interface ChartEntry {
   itemId: number;
@@ -50,11 +51,11 @@ export default function ChartsPage({
 }: {
   initialKind?: ChartKind;
   initialWeek?: number | null;
-  initialTheme?: "light" | "dark";
+  initialTheme?: AppTheme;
 }) {
   const [kind, setKind] = useState<ChartKind>(initialKind);
   const [selectedWeek, setSelectedWeek] = useState<number | null>(initialWeek);
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [chart, setChart] = useState<ChartResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +63,7 @@ export default function ChartsPage({
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
@@ -102,7 +103,7 @@ export default function ChartsPage({
     if (chart && currentWeek < chart.latestWeekNumber) setSelectedWeek(currentWeek + 1);
   };
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;

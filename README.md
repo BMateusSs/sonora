@@ -49,9 +49,9 @@ A página inicial, o chart semanal e as páginas de itens começam no tema claro
 
 A página `/settings/tags` permite buscar artistas, álbuns ou músicas, corrigir o nome exibido sem alterar o histórico e mesclar duplicatas. Antes de um merge, a prévia informa as semanas afetadas; a operação exige confirmação e recalcula somente essas semanas nos charts correspondentes. Álbuns e músicas só podem ser mesclados quando pertencem ao mesmo artista. Ao mesclar músicas, scrobbles duplicados no mesmo instante são consolidados e os charts de músicas e álbuns das semanas afetadas são recalculados. O merge não pode ser desfeito pela interface.
 
-## Prévia de vendas
+## Configurações dos charts
 
-Os pesos experimentais ficam em `src/domain/charts/sales.ts` e são aplicados retroativamente nas semanas consultadas. A fórmula semanal é `peso de plays × plays + peso de pontos × pontos da posição`. Nesta prévia, álbuns usam 1.000 por play e 800 por ponto; músicas usam 10.000 por play e 1.500 por ponto. Os pesos não são gravados no banco.
+A página `/settings/charts` permite configurar fuso horário, dia inicial da semana, posições máximas, critério de desempate, pesos de vendas para álbuns e músicas e metas de certificação. Mudanças no calendário, no limite de posições ou no desempate recalculam o histórico; alterações nos pesos e nas metas atualizam os valores consultados sem reconstruir as edições dos charts. A fórmula de vendas é `peso de plays × plays + peso de pontos × pontos da posição`.
 
 ## Imagens dos charts
 
@@ -65,7 +65,7 @@ O esquema é uma base de trabalho. Relações completas de artistas/álbuns/faix
 
 ## Year-End Charts (YEC)
 
-A página `/charts` oferece os charts semanais e os Year-End Charts. O YEC agrega diretamente os scrobbles por ano no fuso configurado no chart e apresenta até 100 artistas, álbuns e músicas por categoria. A prévia do ano corrente considera apenas scrobbles de janeiro a junho; os seis meses seguintes entram quando o ano for fechado. Anos anteriores aparecem como edições finais. Como o ranking é derivado dos scrobbles, a carga inicial não exige backfill adicional nem uma tabela de rankings duplicada.
+A página `/charts` oferece os charts semanais e os Year-End Charts. O YEC agrega diretamente os scrobbles por ano no fuso configurado no chart e apresenta até 100 artistas, álbuns e músicas por categoria. A prévia do ano corrente considera todos os scrobbles disponíveis de janeiro até o momento atual e é atualizada a cada sincronização. Anos anteriores aparecem como edições finais. Como o ranking é derivado dos scrobbles, a carga inicial não exige backfill adicional nem uma tabela de rankings duplicada.
 
 - `GET /api/year-end` lista os anos com dados e sempre inclui o ano corrente para a prévia.
 - `GET /api/year-end?year=2025` retorna as três categorias, métricas e estado parcial/final daquele ano.

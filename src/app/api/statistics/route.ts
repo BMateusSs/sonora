@@ -6,7 +6,8 @@ export const dynamic = "force-dynamic";
 
 const kinds = new Set<ChartKind>(["artist", "album", "track"]);
 const metrics = new Set<StatisticsMetric>([
-  "sales", "number-one-weeks", "chart-weeks", "consecutive-weeks", "album-track-peaks",
+  "sales", "number-one-weeks", "chart-weeks", "consecutive-weeks", "weekly-plays",
+  "weekly-plays-growth", "weekly-position-gains", "best-debuts", "artist-weekly-dominance", "album-track-peaks",
   "artist-track-peaks", "artist-album-peaks",
   "album-certifications", "track-certifications", "artist-certifications",
 ]);

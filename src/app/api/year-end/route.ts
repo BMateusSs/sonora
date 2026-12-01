@@ -3,7 +3,6 @@ import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { database } from "@/infrastructure/database/client";
 import { chartSet, lastfmProfile } from "@/infrastructure/database/schema";
-import { SALES_WEIGHTS } from "@/domain/charts/sales";
 import { findProfileId, saveYearEndBannerImage } from "@/infrastructure/database/catalog";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +14,11 @@ export async function GET(request: Request) {
   const [profile] = await database.select({ id: lastfmProfile.id }).from(lastfmProfile)
     .where(eq(lastfmProfile.username, normalizedUsername));
   if (!profile) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
-  const [set] = await database.select({ id: chartSet.id, timezone: chartSet.timezone }).from(chartSet)
+  const [set] = await database.select({
+    id: chartSet.id,
+    timezone: chartSet.timezone,
+    salesWeights: chartSet.salesWeights,
+  }).from(chartSet)
     .where(and(eq(chartSet.profileId, profile.id), eq(chartSet.name, "Sonora")));
   if (!set) return NextResponse.json({ error: "Chart ainda não foi criado." }, { status: 404 });
 
@@ -37,13 +40,7 @@ export async function GET(request: Request) {
       SELECT extract(year FROM s.played_at AT TIME ZONE ${set.timezone})::int AS year, s.track_id
       FROM scrobble s
       WHERE s.profile_id = ${profile.id} AND s.removed_at IS NULL
-        AND (
-          extract(year FROM s.played_at AT TIME ZONE ${set.timezone})::int < ${currentYear}
-          OR (
-            extract(year FROM s.played_at AT TIME ZONE ${set.timezone})::int = ${currentYear}
-            AND s.played_at < make_timestamptz(${currentYear}, 7, 1, 0, 0, 0, ${set.timezone})
-          )
-        )
+        AND extract(year FROM s.played_at AT TIME ZONE ${set.timezone})::int <= ${currentYear}
     ), artist_totals AS (
       SELECT s.year, a.id, a.name, count(*)::int AS plays, a.default_image_asset_id
       FROM scrobbles_by_year s JOIN track t ON t.id = s.track_id JOIN artist a ON a.id = t.primary_artist_id
@@ -104,13 +101,13 @@ export async function GET(request: Request) {
     WITH bounds AS (
       SELECT make_timestamptz(${year}, 1, 1, 0, 0, 0, ${set.timezone}) AS starts_at,
         CASE WHEN ${year} = ${currentYear}
-          THEN make_timestamptz(${year}, 7, 1, 0, 0, 0, ${set.timezone})
+          THEN now()
           ELSE make_timestamptz(${year + 1}, 1, 1, 0, 0, 0, ${set.timezone})
         END AS ends_at
     ), chart_metrics AS (
       SELECT 'track'::text AS kind, entry.track_id AS item_id, min(entry.position)::int AS peak,
         count(DISTINCT period.id)::int AS weeks_on_chart,
-        sum(GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.track.points})::bigint AS bonus
+        sum(GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.track.points})::bigint AS bonus
       FROM chart_entry entry JOIN chart_edition edition ON edition.id = entry.edition_id
       JOIN chart_period period ON period.id = edition.period_id
       CROSS JOIN bounds b
@@ -120,7 +117,7 @@ export async function GET(request: Request) {
       GROUP BY entry.track_id
       UNION ALL
       SELECT 'album', entry.album_id, min(entry.position)::int, count(DISTINCT period.id)::int,
-        sum(GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.album.points})::bigint
+        sum(GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.album.points})::bigint
       FROM chart_entry entry JOIN chart_edition edition ON edition.id = entry.edition_id
       JOIN chart_period period ON period.id = edition.period_id
       CROSS JOIN bounds b
@@ -140,7 +137,7 @@ export async function GET(request: Request) {
     ), artist_bonuses AS (
       SELECT artist_id, sum(bonus)::bigint AS bonus FROM (
         SELECT t.primary_artist_id AS artist_id,
-          GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.track.points} AS bonus
+          GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.track.points} AS bonus
         FROM chart_entry entry JOIN chart_edition edition ON edition.id = entry.edition_id
         JOIN chart_period period ON period.id = edition.period_id JOIN track t ON t.id = entry.track_id
         CROSS JOIN bounds b
@@ -149,7 +146,7 @@ export async function GET(request: Request) {
           AND period.ends_at <= b.ends_at
         UNION ALL
         SELECT al.primary_artist_id,
-          GREATEST(0, 100 - 2 * (entry.position - 1)) * ${SALES_WEIGHTS.album.points}
+          GREATEST(0, 100 - 2 * (entry.position - 1)) * ${set.salesWeights.album.points}
         FROM chart_entry entry JOIN chart_edition edition ON edition.id = entry.edition_id
         JOIN chart_period period ON period.id = edition.period_id JOIN album al ON al.id = entry.album_id
         CROSS JOIN bounds b
@@ -160,7 +157,7 @@ export async function GET(request: Request) {
     ), totals AS (
       SELECT 'track'::text AS kind, t.id AS item_id, t.title AS name, a.name AS artist_name,
         count(*)::int AS plays,
-        (count(*) * ${SALES_WEIGHTS.track.plays} + coalesce(cm.bonus, 0))::bigint AS sales,
+        (count(*) * ${set.salesWeights.track.plays} + coalesce(cm.bonus, 0))::bigint AS sales,
         cm.peak, coalesce(cm.weeks_on_chart, 0)::int AS weeks_on_chart,
         t.default_image_asset_id AS image_asset_id
       FROM scrobble s JOIN track t ON t.id = s.track_id JOIN artist a ON a.id = t.primary_artist_id CROSS JOIN bounds b
@@ -169,7 +166,7 @@ export async function GET(request: Request) {
       GROUP BY t.id, t.title, a.name, cm.bonus, cm.peak, cm.weeks_on_chart, t.default_image_asset_id
       UNION ALL
       SELECT 'album', al.id, al.title, a.name, count(*)::int,
-        (count(*) * ${SALES_WEIGHTS.album.plays} + coalesce(cm.bonus, 0))::bigint,
+        (count(*) * ${set.salesWeights.album.plays} + coalesce(cm.bonus, 0))::bigint,
         cm.peak, coalesce(cm.weeks_on_chart, 0)::int, al.default_image_asset_id
       FROM scrobble s JOIN album al ON al.id = s.album_id JOIN artist a ON a.id = al.primary_artist_id CROSS JOIN bounds b
       LEFT JOIN chart_metrics cm ON cm.kind = 'album' AND cm.item_id = al.id
@@ -177,7 +174,7 @@ export async function GET(request: Request) {
       GROUP BY al.id, al.title, a.name, cm.bonus, cm.peak, cm.weeks_on_chart, al.default_image_asset_id
       UNION ALL
       SELECT 'artist', a.id, a.name, null, count(*)::int,
-        (count(*) * ${SALES_WEIGHTS.track.plays} + count(s.album_id) * ${SALES_WEIGHTS.album.plays} + coalesce(ab.bonus, 0))::bigint,
+        (count(*) * ${set.salesWeights.track.plays} + count(s.album_id) * ${set.salesWeights.album.plays} + coalesce(ab.bonus, 0))::bigint,
         cam.peak, coalesce(cam.weeks_on_chart, 0)::int, a.default_image_asset_id
       FROM scrobble s JOIN track t ON t.id = s.track_id JOIN artist a ON a.id = t.primary_artist_id CROSS JOIN bounds b
       LEFT JOIN artist_bonuses ab ON ab.artist_id = a.id
@@ -222,7 +219,7 @@ export async function GET(request: Request) {
     SELECT count(*)::int AS total FROM scrobble s CROSS JOIN (
       SELECT make_timestamptz(${year}, 1, 1, 0, 0, 0, ${set.timezone}) AS starts_at,
         CASE WHEN ${year} = ${currentYear}
-          THEN make_timestamptz(${year}, 7, 1, 0, 0, 0, ${set.timezone})
+          THEN now()
           ELSE make_timestamptz(${year + 1}, 1, 1, 0, 0, 0, ${set.timezone})
         END AS ends_at
     ) b
@@ -233,7 +230,7 @@ export async function GET(request: Request) {
   const now = new Date();
   const weeks = annual
     ? (isLeapYear(year) ? 53 : 52)
-    : Math.min(26, Math.max(1, Math.ceil((now.getTime() - start.getTime()) / (7 * 86400000))));
+    : Math.min(isLeapYear(year) ? 53 : 52, Math.max(1, Math.ceil((now.getTime() - start.getTime()) / (7 * 86400000))));
   const selectedYearBannerRows = await database.execute<{ image_url: string }>(sql`
     SELECT image.image_url
     FROM year_end_image_override yec_override

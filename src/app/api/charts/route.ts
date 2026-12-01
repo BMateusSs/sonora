@@ -1,7 +1,8 @@
 import { aliasedTable, and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { database } from "@/infrastructure/database/client";
-import { pointsForPosition, SALES_WEIGHTS, weeklySales } from "@/domain/charts/sales";
+import { pointsForPosition, weeklySales } from "@/domain/charts/sales";
+import type { SalesWeights } from "@/domain/charts/settings";
 import {
   album,
   artist,
@@ -64,7 +65,7 @@ export async function GET(request: Request) {
   if (!profile) return NextResponse.json({ error: "Perfil Last.fm ainda não foi importado." }, { status: 404 });
 
   const [set] = await database
-    .select({ id: chartSet.id, name: chartSet.name, timezone: chartSet.timezone })
+    .select({ id: chartSet.id, name: chartSet.name, timezone: chartSet.timezone, salesWeights: chartSet.salesWeights })
     .from(chartSet)
     .where(and(eq(chartSet.profileId, profile.id), eq(chartSet.name, "Sonora")));
   if (!set) return NextResponse.json({ error: "Chart ainda não foi criado." }, { status: 404 });
@@ -116,13 +117,13 @@ export async function GET(request: Request) {
 
   const entriesWithoutSales = await getCurrentEntries(kind, edition.id, profile.id, defaultImage, overrideImage);
   const artistSales = kind === "artist"
-    ? await getArtistWeeklySales(profile.id, period.id, period.startsAt, period.endsAt)
+    ? await getArtistWeeklySales(profile.id, period.id, period.startsAt, period.endsAt, set.salesWeights)
     : null;
   const entries = entriesWithoutSales.map((entry) => ({
     ...entry,
     sales: kind === "artist"
       ? artistSales?.get(entry.itemId) ?? 0
-      : weeklySales(kind, entry.position, entry.plays),
+      : weeklySales(kind, entry.position, entry.plays, set.salesWeights),
   }));
   const itemIds = entries.map((entry) => entry.itemId);
   const history = await getHistory(kind, set.id, period.weekNumber, itemIds);
@@ -239,6 +240,7 @@ async function getArtistWeeklySales(
   periodId: number,
   startsAt: Date,
   endsAt: Date,
+  salesWeights: SalesWeights,
 ): Promise<Map<number, number>> {
   const [trackPlays, albumPlays, editions] = await Promise.all([
     database.select({ artistId: track.primaryArtistId, plays: count() })
@@ -258,10 +260,10 @@ async function getArtistWeeklySales(
 
   const salesByArtist = new Map<number, number>();
   for (const row of trackPlays) {
-    addSales(salesByArtist, row.artistId, row.plays * SALES_WEIGHTS.track.plays);
+    addSales(salesByArtist, row.artistId, row.plays * salesWeights.track.plays);
   }
   for (const row of albumPlays) {
-    addSales(salesByArtist, row.artistId, row.plays * SALES_WEIGHTS.album.plays);
+    addSales(salesByArtist, row.artistId, row.plays * salesWeights.album.plays);
   }
 
   const albumEditionId = editions.find((item) => item.kind === "album")?.id;
@@ -270,13 +272,13 @@ async function getArtistWeeklySales(
     const rows = await database.select({ artistId: album.primaryArtistId, position: chartEntry.position })
       .from(chartEntry).innerJoin(album, eq(chartEntry.albumId, album.id))
       .where(and(eq(chartEntry.editionId, albumEditionId), isNotNull(chartEntry.albumId)));
-    for (const row of rows) addSales(salesByArtist, row.artistId, pointsForPosition(row.position) * SALES_WEIGHTS.album.points);
+    for (const row of rows) addSales(salesByArtist, row.artistId, pointsForPosition(row.position) * salesWeights.album.points);
   }
   if (trackEditionId) {
     const rows = await database.select({ artistId: track.primaryArtistId, position: chartEntry.position })
       .from(chartEntry).innerJoin(track, eq(chartEntry.trackId, track.id))
       .where(and(eq(chartEntry.editionId, trackEditionId), isNotNull(chartEntry.trackId)));
-    for (const row of rows) addSales(salesByArtist, row.artistId, pointsForPosition(row.position) * SALES_WEIGHTS.track.points);
+    for (const row of rows) addSales(salesByArtist, row.artistId, pointsForPosition(row.position) * salesWeights.track.points);
   }
   return salesByArtist;
 }

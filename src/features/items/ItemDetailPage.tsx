@@ -3,36 +3,42 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { sortCatalogItems, type CatalogSort, type ChartKind } from "@/domain/charts/types";
+import type { CertificationThresholds, CertificationThresholdsByKind } from "@/domain/charts/settings";
 import { certificationForSales, certificationProgress, type CertificationTier } from "@/domain/charts/certification";
 import CatalogArtwork from "@/features/catalog/CatalogArtwork";
 import CatalogSortControl from "@/features/catalog/CatalogSortControl";
 import { formatNumber, formatSales } from "@/features/catalog/format";
 import type { CatalogHistoryPoint, CatalogItemView, ItemDetailView, YearEndHistoryPoint } from "@/features/catalog/types";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 const kindLabels: Record<ChartKind, string> = { artist: "Artista", album: "Álbum", track: "Música" };
 
 interface ItemApiResponse extends ItemDetailView {
   latestWeekNumber: number;
   maxPositions: number;
+  certificationThresholds: CertificationThresholdsByKind;
+  albumDebutWeek: number | null;
 }
 
-export default function ItemDetailPage({ initialTheme = "light" }: { initialTheme?: "light" | "dark" }) {
+export default function ItemDetailPage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
   const params = useParams<{ kind: string; id: string }>();
   const kind = params.kind as ChartKind;
   const id = params.id;
-  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [result, setResult] = useState<ItemApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [imageEditorOpen, setImageEditorOpen] = useState(false);
   const [savingImage, setSavingImage] = useState(false);
   const [imageSaveError, setImageSaveError] = useState<string | null>(null);
+  const [savingAlbumDebut, setSavingAlbumDebut] = useState(false);
+  const [albumDebutSaveError, setAlbumDebutSaveError] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
@@ -83,7 +89,27 @@ export default function ItemDetailPage({ initialTheme = "light" }: { initialThem
     }
   };
 
-  function changeTheme(nextTheme: "light" | "dark") {
+  const saveAlbumDebut = async (weekNumber: number | null) => {
+    if (!result || kind !== "album") return;
+    setSavingAlbumDebut(true);
+    setAlbumDebutSaveError(null);
+    try {
+      const response = await fetch(`/api/items/${kind}/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ albumDebutWeek: weekNumber }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? "Não foi possível salvar a estreia.");
+      setResult((current) => current ? { ...current, albumDebutWeek: payload.albumDebutWeek } : current);
+    } catch (cause) {
+      setAlbumDebutSaveError(cause instanceof Error ? cause.message : "Não foi possível salvar a estreia.");
+    } finally {
+      setSavingAlbumDebut(false);
+    }
+  };
+
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;
@@ -117,15 +143,25 @@ export default function ItemDetailPage({ initialTheme = "light" }: { initialThem
         {!loading && !error && result && (
           <>
             <ItemOverview item={result.item} onEditImage={() => { setImageSaveError(null); setImageEditorOpen(true); }} />
-            {kind !== "artist" && <CertificationStatus sales={result.item.sales} />}
+            {kind !== "artist" && <CertificationStatus sales={result.item.sales} thresholds={result.certificationThresholds[kind]} />}
             {kind === "artist" && (
               <ArtistCertificationSummary
                 albums={result.related.albums ?? []}
                 tracks={result.related.tracks ?? []}
+                thresholds={result.certificationThresholds}
               />
             )}
             <ArtistChartPositions history={result.item.history} maxPositions={result.maxPositions} />
-            <ChartRun history={result.item.history} latestWeekNumber={result.latestWeekNumber} peak={result.item.peak} kind={kind} />
+            <ChartRun
+              history={result.item.history}
+              latestWeekNumber={result.latestWeekNumber}
+              peak={result.item.peak}
+              kind={kind}
+              albumDebutWeek={result.albumDebutWeek}
+              savingAlbumDebut={savingAlbumDebut}
+              albumDebutSaveError={albumDebutSaveError}
+              onSetAlbumDebutWeek={saveAlbumDebut}
+            />
             {result.yearEndHistory.length > 0 && <YearEndChartRun history={result.yearEndHistory} />}
             {kind === "artist" && (
               <>
@@ -259,8 +295,8 @@ function ImageEditorModal({
   );
 }
 
-function CertificationStatus({ sales }: { sales: number }) {
-  const status = certificationProgress(sales);
+function CertificationStatus({ sales, thresholds }: { sales: number; thresholds: CertificationThresholds }) {
+  const status = certificationProgress(sales, thresholds);
   const discImages = {
     gold: "/certifications/gold-disc.png",
     platinum: "/certifications/platinum-disc.png",
@@ -298,10 +334,14 @@ function CertificationStatus({ sales }: { sales: number }) {
   </section>;
 }
 
-function ArtistCertificationSummary({ albums, tracks }: { albums: CatalogItemView[]; tracks: CatalogItemView[] }) {
+function ArtistCertificationSummary({ albums, tracks, thresholds }: {
+  albums: CatalogItemView[];
+  tracks: CatalogItemView[];
+  thresholds: CertificationThresholdsByKind;
+}) {
   const counts: Record<CertificationTier, number> = { gold: 0, platinum: 0, diamond: 0 };
   for (const item of [...albums, ...tracks]) {
-    const certificate = certificationForSales(item.sales);
+    const certificate = certificationForSales(item.sales, thresholds[item.kind === "album" ? "album" : "track"]);
     if (certificate) counts[certificate.tier] += 1;
   }
   const total = counts.gold + counts.platinum + counts.diamond;
@@ -414,11 +454,19 @@ function ChartRun({
   latestWeekNumber,
   peak,
   kind,
+  albumDebutWeek,
+  savingAlbumDebut,
+  albumDebutSaveError,
+  onSetAlbumDebutWeek,
 }: {
   history: CatalogHistoryPoint[];
   latestWeekNumber: number;
   peak: number | null;
   kind: ChartKind;
+  albumDebutWeek: number | null;
+  savingAlbumDebut: boolean;
+  albumDebutSaveError: string | null;
+  onSetAlbumDebutWeek: (weekNumber: number | null) => void;
 }) {
   const [selectedWeek, setSelectedWeek] = useState<number | null>(null);
   const [popoverPosition, setPopoverPosition] = useState<{
@@ -584,7 +632,7 @@ function ChartRun({
         handlePositionUpdate,
       );
     };
-  }, [selectedWeek]);
+  }, [selectedWeek, albumDebutWeek, savingAlbumDebut, albumDebutSaveError]);
 
   // Fecha ao clicar fora ou pressionar Esc.
   useEffect(() => {
@@ -799,6 +847,43 @@ function ChartRun({
                 </a>
               </div>
 
+              {kind === "album" && (
+                <div className="chart-run-debut-controls" aria-busy={savingAlbumDebut}>
+                  <button
+                    className="chart-run-debut-action"
+                    type="button"
+                    disabled={savingAlbumDebut || albumDebutWeek === selectedPoint.weekNumber}
+                    onClick={() => onSetAlbumDebutWeek(selectedPoint.weekNumber)}
+                  >
+                    {savingAlbumDebut
+                      ? "Salvando estreia…"
+                      : albumDebutWeek === selectedPoint.weekNumber
+                        ? "Estreia definida nesta semana"
+                        : "Definir como estreia"}
+                  </button>
+                  {albumDebutWeek !== null && (
+                    <button
+                      className="chart-run-debut-action secondary"
+                      type="button"
+                      disabled={savingAlbumDebut}
+                      onClick={() => onSetAlbumDebutWeek(null)}
+                    >
+                      Usar estreia automática
+                    </button>
+                  )}
+                  {albumDebutWeek !== null && (
+                    <span className="chart-run-debut-status">
+                      Estreia manual: semana {albumDebutWeek}.
+                    </span>
+                  )}
+                  {albumDebutSaveError && (
+                    <span className="chart-run-debut-error" role="alert">
+                      {albumDebutSaveError}
+                    </span>
+                  )}
+                </div>
+              )}
+
               <span
                 className="chart-run-popover-arrow"
                 aria-hidden="true"
@@ -842,7 +927,21 @@ function RelatedSection({
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<CatalogSort>("plays");
   const pageSize = 10;
-  const sortedItems = useMemo(() => sortCatalogItems(items, sort), [items, sort]);
+  const sortedItems = useMemo(() => {
+    const sorted = sortCatalogItems(items, sort);
+    if (sort !== "peak" || showArtistName) return sorted;
+
+    const originalOrder = new Map(sorted.map((item, index) => [item.id, index]));
+    const numberOneCounts = new Map(items.map((item) => [item.id, numberOneWeeks(item)]));
+    return sorted.sort((left, right) => {
+      const peakOrder = left.peak === null
+        ? right.peak === null ? 0 : 1
+        : right.peak === null ? -1 : left.peak - right.peak;
+      return peakOrder
+        || (numberOneCounts.get(right.id) ?? 0) - (numberOneCounts.get(left.id) ?? 0)
+        || (originalOrder.get(left.id) ?? 0) - (originalOrder.get(right.id) ?? 0);
+    });
+  }, [items, showArtistName, sort]);
   const totalPages = Math.max(1, Math.ceil(sortedItems.length / pageSize));
   const currentItems = sortedItems.slice((page - 1) * pageSize, page * pageSize);
 
@@ -898,6 +997,8 @@ function RelatedRow({
 }) {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const numberOneCount = numberOneWeeks(item);
+  const highlightPeak = !showArtistName && item.peak === 1;
 
   const deleteItem = async () => {
     if (!onDeleteItem) return;
@@ -940,12 +1041,20 @@ function RelatedRow({
         {parentLabel && <small>{parentLabel}: {formatNumber(item.playsOnParent ?? 0)}</small>}
       </div>
       <div className="related-achievement"><span>Plays</span><strong>{formatNumber(item.plays)}</strong></div>
-      <div className="related-achievement"><span>Pico</span><strong>{item.peak === null ? "—" : `#${item.peak}`}</strong></div>
+      <div className={`related-achievement${highlightPeak ? " peak-number-one" : ""}`}>
+        <span>Pico</span>
+        <strong>{item.peak === null ? "—" : `#${item.peak}`}</strong>
+        {highlightPeak && numberOneCount >= 2 && <small className="related-peak-count">{numberOneCount}x #1</small>}
+      </div>
       <div className="related-achievement"><span>Pontos</span><strong>{formatNumber(item.points)}</strong></div>
       <div className="related-achievement"><span>Vendas</span><strong>{formatSales(item.sales)}</strong></div>
       <div className="related-achievement"><span>Semanas</span><strong>{formatNumber(item.weeksOnChart)}</strong></div>
     </article>
   );
+}
+
+function numberOneWeeks(item: Pick<CatalogItemView, "history">): number {
+  return item.history.filter((point) => point.position === 1).length;
 }
 
 function SectionHeading({ title }: { title: string }) {

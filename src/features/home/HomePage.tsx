@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { ChartKind } from "@/domain/charts/types";
 import SiteHeader from "@/features/shared/SiteHeader";
+import { isAppTheme, type AppTheme } from "@/features/shared/theme";
 
 interface DashboardData {
   week: { number: number; startsAt: string; endsAt: string; timezone: string };
@@ -27,18 +28,16 @@ interface Leader {
   weeksOnChart: number;
 }
 
-type HomeTheme = "light" | "dark";
-
 const leaders: Array<{ kind: ChartKind; label: string; tone: string }> = [
   { kind: "artist", label: "Artistas", tone: "green" },
   { kind: "album", label: "Álbuns", tone: "gold" },
   { kind: "track", label: "Músicas", tone: "purple" },
 ];
 
-export default function HomePage({ initialTheme = "light" }: { initialTheme?: HomeTheme }) {
+export default function HomePage({ initialTheme = "light" }: { initialTheme?: AppTheme }) {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [top, setTop] = useState<Partial<Record<ChartKind, Leader>>>({});
-  const [theme, setTheme] = useState<HomeTheme>(initialTheme);
+  const [theme, setTheme] = useState<AppTheme>(initialTheme);
   const [error, setError] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -46,7 +45,7 @@ export default function HomePage({ initialTheme = "light" }: { initialTheme?: Ho
   useLayoutEffect(() => {
     if (document.cookie.includes("sonora-theme=")) return;
     const savedTheme = window.localStorage.getItem("sonora-home-theme");
-    if (savedTheme === "light" || savedTheme === "dark") {
+    if (isAppTheme(savedTheme)) {
       setTheme(savedTheme);
       document.cookie = `sonora-theme=${savedTheme}; path=/; max-age=31536000; samesite=lax`;
     }
@@ -64,7 +63,7 @@ export default function HomePage({ initialTheme = "light" }: { initialTheme?: Ho
     return () => controller.abort();
   }, []);
 
-  function changeTheme(nextTheme: HomeTheme) {
+  function changeTheme(nextTheme: AppTheme) {
     setTheme(nextTheme);
     window.localStorage.setItem("sonora-home-theme", nextTheme);
     document.cookie = `sonora-theme=${nextTheme}; path=/; max-age=31536000; samesite=lax`;
